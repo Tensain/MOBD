@@ -2,9 +2,19 @@
 
 > [К оглавлению](../README.md) · Следующая: [ЛР2](../lab02/README_LR2.md)
 
-Первая работа создаёт основу проекта — реляционную схему базы данных маркетплейса.
-Все следующие работы используют эту схему и дополняют её данными, запросами,
-серверной логикой и индексами.
+Первая работа создаёт реляционную схему маркетплейса. Следующие работы используют
+эту схему и дополняют её данными, запросами, серверной логикой и индексами.
+
+## Техническое задание
+
+| № | Пункт ТЗ | Что проверяется | Реализация |
+|---:|---|---|---|
+| 1 | 13 таблиц предметной области | Число таблиц и их назначение | 13 таблиц, список и `DROP`-блок в [§1](#1-тринадцать-таблиц) |
+| 2 | Третья нормальная форма | Нет дублирования данных продавца и категории | `products` хранит только `seller_id` и `category_id` ([§2](#2-третья-нормальная-форма)) |
+| 3 | Первичные ключи | Ключ в каждой таблице; суррогатные и составные | `users.id`, `PRIMARY KEY (order_id, product_id)` ([§3](#3-первичные-ключи)) |
+| 4 | Внешние ключи и правила `ON DELETE`/`ON UPDATE` | 18 внешних ключей; правила `RESTRICT`, `CASCADE`, `SET NULL` | `categories.parent_id`, `orders.address_id` ([§4](#4-внешние-ключи-и-правила-on-delete-и-on-update)) |
+| 5 | Ограничения `NOT NULL`, `UNIQUE`, `CHECK`, `DEFAULT` | Обязательность, уникальность, логические проверки, значения по умолчанию | `reviews`: `UNIQUE (user_id, product_id)`, `CHECK (score BETWEEN 1 AND 5)` ([§5](#5-ограничения-not-null-unique-check-и-default)) |
+| 6 | Идемпотентный скрипт | Повторный запуск на чистой базе | `ROLLBACK` и `DROP TABLE IF EXISTS ... CASCADE` ([§6](#6-идемпотентный-скрипт)) |
 
 ## Цель
 
@@ -28,74 +38,224 @@ psql -U postgres -d marketplace -v ON_ERROR_STOP=1 -f lab01/lab1.sql
 Скрипт идемпотентен. В начале стоит `ROLLBACK`, затем `DROP TABLE IF EXISTS ... CASCADE`
 в порядке, обратном зависимостям. Повторный запуск не требует ручной очистки базы.
 
-## Как устроена работа
+## Реализация по пунктам ТЗ
 
-1. Скрипт откатывает незавершённую транзакцию и удаляет старые таблицы.
-2. Таблицы создаются в порядке зависимостей: сначала справочники, затем объекты,
-   которые на них ссылаются.
-3. Для каждой таблицы задаётся первичный ключ.
-4. Внешние ключи связывают таблицы и задают поведение при удалении и изменении.
-5. Ограничения `CHECK` проверяют цены, количества, оценки и статусы.
-6. Значения по умолчанию заполняют даты, статусы и флаги.
+### 1. Тринадцать таблиц
 
-### Сущности
+**Требование.** Схема содержит 13 таблиц. Таблицы создаются в порядке зависимостей:
+сначала справочники, затем объекты, которые на них ссылаются.
 
-| Таблица | Назначение | Ключ |
-|---|---|---|
-| `users` | Пользователи | `id` |
-| `sellers` | Продавцы и магазины | `id`, `owner_user_id UNIQUE` |
-| `categories` | Категории с иерархией | `id`, `parent_id` |
-| `products` | Товары | `id` |
-| `stock` | Складские остатки | `product_id` |
-| `carts` | Корзины | `id` |
-| `cart_items` | Позиции корзин | `(cart_id, product_id)` |
-| `addresses` | Адреса пользователей | `id` |
-| `orders` | Заказы | `id` |
-| `order_items` | Позиции заказов | `(order_id, product_id)` |
-| `payments` | Платежи | `id`, `order_id UNIQUE` |
-| `reviews` | Отзывы | `id`, `UNIQUE(user_id, product_id)` |
-| `deliveries` | Доставки | `id`, `order_id UNIQUE` |
+```sql
+ROLLBACK;
+DROP TABLE IF EXISTS deliveries CASCADE;
+DROP TABLE IF EXISTS reviews CASCADE;
+DROP TABLE IF EXISTS payments CASCADE;
+DROP TABLE IF EXISTS order_items CASCADE;
+DROP TABLE IF EXISTS orders CASCADE;
+DROP TABLE IF EXISTS cart_items CASCADE;
+DROP TABLE IF EXISTS carts CASCADE;
+DROP TABLE IF EXISTS stock CASCADE;
+DROP TABLE IF EXISTS products CASCADE;
+DROP TABLE IF EXISTS categories CASCADE;
+DROP TABLE IF EXISTS sellers CASCADE;
+DROP TABLE IF EXISTS addresses CASCADE;
+DROP TABLE IF EXISTS users CASCADE;
+```
 
-### Связи
+**Что происходит.** Скрипт откатывает незавершённую транзакцию и удаляет 13 старых
+таблиц. Порядок обратный зависимостям: дочерние таблицы удаляются раньше родительских.
 
-- `users 1:N sellers` — пользователь может владеть магазином;
-- `users 1:N addresses`, `users 1:N carts`, `users 1:N orders`, `users 1:N reviews`;
-- `sellers 1:N products` — продавец размещает товары;
-- `categories 1:N products` — категория содержит товары;
-- `categories 1:N categories` — иерархия через `parent_id`;
-- `products 1:1 stock` — остаток товара;
-- `carts M:N products` через `cart_items`;
-- `orders M:N products` через `order_items`;
-- `orders 1:1 payments` и `orders 1:1 deliveries` через `UNIQUE(order_id)`.
+**Результат.** Созданы 13 таблиц: `users`, `sellers`, `categories`, `products`, `stock`,
+`carts`, `cart_items`, `addresses`, `orders`, `order_items`, `payments`, `reviews`,
+`deliveries`.
 
-Связи M:N реализованы ассоциативными таблицами. Составной первичный ключ
-запрещает дублирование одной и той же позиции.
+### 2. Третья нормальная форма
 
-### Ключи
+**Требование.** Данные продавца и категории не дублируются в строках товара.
+В `products` остаются только внешние ключи на `sellers` и `categories`.
 
-В большинстве таблиц используется `BIGINT GENERATED ALWAYS AS IDENTITY`.
-Суррогатный ключ не зависит от бизнес-атрибутов и остаётся стабильным.
-В `cart_items` и `order_items` ключ составной: два внешних ключа вместе.
-В `stock` столбец `product_id` одновременно является первичным и внешним ключом.
+```sql
+CREATE TABLE products (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    seller_id BIGINT NOT NULL,
+    category_id BIGINT NOT NULL,
+    title TEXT NOT NULL,
+    description TEXT,
+    price NUMERIC(12,2) NOT NULL,
+    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT fk_products_seller
+        FOREIGN KEY (seller_id)
+        REFERENCES sellers(id)
+        ON DELETE RESTRICT
+        ON UPDATE CASCADE,
+    CONSTRAINT fk_products_category
+        FOREIGN KEY (category_id)
+        REFERENCES categories(id)
+        ON DELETE RESTRICT
+        ON UPDATE CASCADE,
+    CONSTRAINT chk_products_price
+        CHECK (price > 0)
+);
+```
 
-### Ограничения
+**Что происходит.** Название и описание продавца хранятся один раз в `sellers`,
+название категории — один раз в `categories`. Товар ссылается на них по ключу.
+Изменение названия магазина затрагивает одну строку в `sellers`, а не все его товары.
 
-| Тип | Назначение | Пример |
-|---|---|---|
-| `PRIMARY KEY` | однозначная идентификация строки | `orders.id` |
-| `FOREIGN KEY` | ссылочная целостность | `products.seller_id` |
-| `NOT NULL` | обязательное значение | `users.email` |
-| `UNIQUE` | запрет дублирования | `reviews(user_id, product_id)` |
-| `CHECK` | логическая проверка | `price > 0`, `score BETWEEN 1 AND 5` |
-| `DEFAULT` | значение по умолчанию | `now()`, `'new'`, `TRUE` |
+**Результат.** Схема соответствует 1НФ, 2НФ и 3НФ.
 
-Правила удаления выбраны осознанно:
+### 3. Первичные ключи
+
+**Требование.** Каждая таблица имеет первичный ключ. В большинстве таблиц ключ
+суррогатный, в ассоциативных таблицах — составной.
+
+```sql
+CREATE TABLE users (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    email TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    first_name TEXT NOT NULL,
+    last_name TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+```
+
+**Что происходит.** `BIGINT GENERATED ALWAYS AS IDENTITY` создаёт суррогатный ключ.
+Ключ не зависит от бизнес-атрибутов и остаётся стабильным.
+
+```sql
+CREATE TABLE order_items (
+    order_id BIGINT NOT NULL,
+    product_id BIGINT NOT NULL,
+    quantity INTEGER NOT NULL,
+    unit_price NUMERIC(12,2) NOT NULL,
+    PRIMARY KEY (order_id, product_id),
+    CONSTRAINT fk_order_items_order
+        FOREIGN KEY (order_id)
+        REFERENCES orders(id)
+        ON DELETE CASCADE
+        ON UPDATE CASCADE,
+    CONSTRAINT fk_order_items_product
+        FOREIGN KEY (product_id)
+        REFERENCES products(id)
+        ON DELETE RESTRICT
+        ON UPDATE CASCADE,
+    CONSTRAINT chk_order_items_quantity
+        CHECK (quantity > 0),
+    CONSTRAINT chk_order_items_price
+        CHECK (unit_price > 0)
+);
+```
+
+**Что происходит.** В `order_items` первичный ключ составной: `(order_id, product_id)`.
+Он запрещает две строки с одним товаром в одном заказе.
+
+**Результат.** Определены 13 первичных ключей. В `stock` столбец `product_id`
+одновременно является первичным и внешним ключом.
+
+### 4. Внешние ключи и правила ON DELETE и ON UPDATE
+
+**Требование.** Внешние ключи связывают таблицы и задают поведение при удалении
+и изменении родительской строки.
+
+```sql
+CREATE TABLE categories (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    parent_id BIGINT,
+    name TEXT NOT NULL UNIQUE,
+    CONSTRAINT fk_categories_parent
+        FOREIGN KEY (parent_id)
+        REFERENCES categories(id)
+        ON DELETE RESTRICT
+        ON UPDATE CASCADE
+);
+```
+
+**Что происходит.** `parent_id` ссылается на ту же таблицу `categories`. Так строится
+иерархия категорий. `RESTRICT` не даёт удалить категорию, пока у неё есть дочерние
+категории. `ON UPDATE CASCADE` обновляет ссылку вместе с ключом.
+
+Фрагмент таблицы `orders`:
+
+```sql
+    CONSTRAINT fk_orders_address
+        FOREIGN KEY (address_id)
+        REFERENCES addresses(id)
+        ON DELETE SET NULL
+        ON UPDATE CASCADE,
+```
+
+**Что происходит.** При удалении адреса заказ сохраняется, а `address_id` становится
+`NULL`.
+
+Правила выбраны осознанно:
 
 - заказы не удаляются вместе с пользователем (`RESTRICT`) — история покупок сохраняется;
 - адреса и отзывы удаляются вместе с пользователем (`CASCADE`);
 - позиции заказа и платежи удаляются вместе с заказом (`CASCADE`);
-- товар нельзя удалить, пока на него ссылаются позиции заказа (`RESTRICT`);
-- при удалении адреса у заказа `address_id` становится `NULL` (`SET NULL`).
+- товар нельзя удалить, пока на него ссылаются позиции заказа (`RESTRICT`).
+
+**Результат.** Определены 18 внешних ключей. Скрипт задаёт ограничения внутри
+`CREATE TABLE`, отдельные команды `ALTER TABLE` не нужны.
+
+### 5. Ограничения NOT NULL, UNIQUE, CHECK и DEFAULT
+
+**Требование.** Ограничения проверяют обязательность значений, уникальность,
+логические условия и значения по умолчанию.
+
+```sql
+CREATE TABLE reviews (
+    id BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
+    user_id BIGINT NOT NULL,
+    product_id BIGINT NOT NULL,
+    score INTEGER NOT NULL,
+    comment TEXT,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+    CONSTRAINT fk_reviews_user
+        FOREIGN KEY (user_id)
+        REFERENCES users(id)
+        ON DELETE CASCADE
+        ON UPDATE CASCADE,
+    CONSTRAINT fk_reviews_product
+        FOREIGN KEY (product_id)
+        REFERENCES products(id)
+        ON DELETE CASCADE
+        ON UPDATE CASCADE,
+    CONSTRAINT uq_reviews_user_product
+        UNIQUE (user_id, product_id),
+    CONSTRAINT chk_reviews_score
+        CHECK (score BETWEEN 1 AND 5)
+);
+```
+
+**Что происходит.** `NOT NULL` требует значение в обязательных столбцах.
+`uq_reviews_user_product` разрешает пользователю только один отзыв на товар.
+`chk_reviews_score` ограничивает оценку диапазоном от 1 до 5.
+`DEFAULT now()` заполняет дату создания.
+
+**Результат.** Проверки `CHECK` покрывают цены, количества, оценки и допустимые
+статусы заказов, платежей, корзин и доставок.
+
+### 6. Идемпотентный скрипт
+
+**Требование.** Повторный запуск на чистой базе проходит без ручной очистки
+и без ошибок.
+
+```sql
+ROLLBACK;
+DROP TABLE IF EXISTS deliveries CASCADE;
+DROP TABLE IF EXISTS reviews CASCADE;
+-- ... остальные 11 таблиц в обратном порядке зависимостей
+DROP TABLE IF EXISTS users CASCADE;
+```
+
+**Что происходит.** `DROP TABLE IF EXISTS` не выдаёт ошибку, если таблицы ещё нет.
+`ROLLBACK` завершает незавершённую транзакцию перед удалением. Поэтому скрипт
+работает и на пустой базе, и на базе с таблицами прошлого запуска.
+
+**Результат.** Скрипт выполнен в PostgreSQL 18.6; повторный запуск не требует
+ручной очистки базы.
 
 ## Результаты
 
@@ -138,3 +298,12 @@ ORDER BY table_name, constraint_type;
 - Схема не проверяет бизнес-правила, которые требуют нескольких таблиц.
   Например, остаток склада контролируется функцией `place_order` в
   [`../lab05/lab5.sql`](../lab05/lab5.sql).
+
+## Файлы
+
+| Файл | Содержание |
+|---|---|
+| [`lab1.sql`](lab1.sql) | DDL-скрипт: 13 таблиц, ключи и ограничения |
+| [`lab01_sceme.png`](lab01_sceme.png) | ER-диаграмма предметной области |
+| [`../PR_LR1.md`](../PR_LR1.md) | Отчёт по работе: решения, ключи, нормализация |
+| [`../README.md`](../README.md) | Оглавление курса |
