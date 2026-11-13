@@ -69,8 +69,7 @@
 из корня репозитория.
 
 ```bash
-createdb marketplace
-
+createdb -U postgres marketplace
 psql -U postgres -d marketplace -v ON_ERROR_STOP=1 -f lab01/lab1.sql
 psql -U postgres -d marketplace -v ON_ERROR_STOP=1 -f lab02/lab2.sql
 psql -U postgres -d marketplace -v ON_ERROR_STOP=1 -f lab03/lab3.sql
